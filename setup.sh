@@ -48,6 +48,7 @@ RAW_BASE="https://raw.githubusercontent.com/$GH_REPO/$GH_BRANCH"
 WSELX_REMOTE_ZIP="${WSELX_URL:-${WSELX_REMOTE_ZIP:-wselx-sell.zip}}"
 XXTL_REMOTE_ZIP="${XXTL_URL:-${XXTL_REMOTE_ZIP:-xxtlonline_panel.zip}}"
 DASH_HTTPS_PORT="${DASH_HTTPS_PORT:-8777}"   # เปิดแดชบอร์ดตรงที่ https://โดเมน:8777 ด้วย (นอกจาก /panel/)
+XUI_VERSION="${XUI_VERSION:-v2.9.4}"   # เวอร์ชัน 3x-ui ที่ติดตั้งและล็อกไว้ (ตั้ง XUI_VERSION=vX.Y.Z เพื่อเปลี่ยนเวอร์ชันที่ล็อก)
 XUI_PORT=2053           # พอร์ตแผง 3x-ui (ฟัง 127.0.0.1 เท่านั้น เข้าผ่าน https://โดเมน/xui/)
 XUI_BASE=xui
 XXTL_CONF=/etc/xxtlonline/xxtlonline.conf
@@ -123,6 +124,31 @@ if s != o:
     open(p, "w", encoding="utf-8").write(s)
 PY
   done
+}
+
+# ล็อกเวอร์ชัน 3x-ui: (1) ปิดคำสั่งอัปเดตใน x-ui.sh / คำสั่ง x-ui  (2) chattr +i กันไฟล์โปรแกรมถูกเขียนทับ
+# ปลดล็อก (ถ้าต้องการอัปเดตเอง): chattr -i /usr/local/x-ui/x-ui /usr/local/x-ui/x-ui.sh /usr/bin/x-ui
+xui_lock() {
+  local f
+  command -v python3 >/dev/null || return 0
+  for f in /usr/local/x-ui/x-ui.sh /usr/bin/x-ui; do
+    [ -f "$f" ] || continue
+    chattr -i "$f" 2>/dev/null || true
+    python3 -I - "$f" "$XUI_VERSION" <<'PY'
+import sys, re
+p, ver = sys.argv[1], sys.argv[2]
+s = open(p, encoding="utf-8", errors="surrogateescape").read()
+if "__locked()" not in s:
+    def stub(m):
+        n = m.group(1)
+        return ('%s() {\n    echo "3x-ui ถูกล็อกไว้ที่ %s — ไม่อนุญาตให้อัปเดต (ปลดล็อก: chattr -i /usr/local/x-ui/x-ui /usr/local/x-ui/x-ui.sh /usr/bin/x-ui)"\n    return 1\n}\n%s__locked() {' % (n, ver, n))
+    n = re.sub(r'^(update|update_menu|update_shell|legacy_version)\(\) \{', stub, s, flags=re.M)
+    if n != s:
+        open(p, "w", encoding="utf-8", errors="surrogateescape").write(n)
+PY
+  done
+  echo "$XUI_VERSION" > /usr/local/x-ui/.pinned-version
+  chattr +i /usr/local/x-ui/x-ui /usr/local/x-ui/x-ui.sh /usr/bin/x-ui 2>/dev/null || true
 }
 
 # ---------- 0) เลือกว่าจะติดตั้งอะไร ----------
@@ -272,11 +298,12 @@ if [ "${SKIP_3XUI:-0}" = 1 ]; then
   echo "ข้าม 3x-ui (SKIP_3XUI=1)"
 elif [ -x /usr/local/x-ui/x-ui ]; then
   echo "พบ 3x-ui เดิม — ไม่แตะค่าเดิม"; XUI_OK=1
+  [ "$(cat /usr/local/x-ui/.pinned-version 2>/dev/null)" = "$XUI_VERSION" ] || warn "3x-ui เดิมไม่ได้ล็อกที่ $XUI_VERSION — ถ้าต้องการ ใช้ menu ข้อ 18 เพื่อติดตั้งทับเป็น $XUI_VERSION และล็อก"
 else
-  say "ติดตั้ง 3x-ui"
+  say "ติดตั้ง 3x-ui $XUI_VERSION (ล็อกเวอร์ชัน ไม่ให้อัปเดต)"
   case "$(uname -m)" in x86_64|amd64) XA=amd64 ;; aarch64|arm64) XA=arm64 ;; *) XA="" ;; esac
   if [ -z "$XA" ]; then warn "สถาปัตยกรรม $(uname -m) ไม่รองรับในสคริปต์ — ข้าม 3x-ui"
-  elif curl -fsSL --retry 3 --max-time 180 -o "$WORK/xui.tgz" "https://github.com/MHSanaei/3x-ui/releases/latest/download/x-ui-linux-$XA.tar.gz" \
+  elif curl -fsSL --retry 3 --max-time 180 -o "$WORK/xui.tgz" "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION/x-ui-linux-$XA.tar.gz" \
        && tar -xzf "$WORK/xui.tgz" -C /usr/local && [ -f /usr/local/x-ui/x-ui ]; then
     cd /usr/local/x-ui
     chmod +x x-ui x-ui.sh bin/xray-linux-* 2>/dev/null || true
@@ -290,7 +317,7 @@ else
     /usr/local/x-ui/x-ui migrate >/dev/null 2>&1 || true
     systemctl daemon-reload; systemctl enable x-ui >/dev/null 2>&1; systemctl restart x-ui
     sleep 2
-    if systemctl is-active --quiet x-ui; then XUI_OK=1; XUI_PASS_ENV="$ADMIN_PASSWORD"; else journalctl -u x-ui -n 15 --no-pager || true; warn "3x-ui ไม่ขึ้น — ดู log ด้านบน"; fi
+    if systemctl is-active --quiet x-ui; then XUI_OK=1; XUI_PASS_ENV="$ADMIN_PASSWORD"; xui_lock; else journalctl -u x-ui -n 15 --no-pager || true; warn "3x-ui ไม่ขึ้น — ดู log ด้านบน"; fi
   else
     warn "โหลด 3x-ui ไม่สำเร็จ (ต้องเข้า github.com ได้) — ข้ามไปก่อน รันสคริปต์ซ้ำเมื่อพร้อม"
   fi
