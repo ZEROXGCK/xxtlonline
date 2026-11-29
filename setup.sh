@@ -7,10 +7,11 @@
 #      sudo bash setup.sh                   # ถามโดเมน แล้วทำให้ทุกอย่าง
 #      sudo bash setup.sh shop.example.com  # ถามแค่ชื่อผู้ใช้/รหัสแอดมิน (กด Enter ข้าม = admin + รหัสสุ่ม)
 #      sudo bash setup.sh shop.example.com myuser 'MyPass123'   # ไม่ถามอะไรเลย
-#  หรือสั่งบรรทัดเดียว (ต้องอัปโหลด xxtlonline_panel.zip + wselx-sell.zip ไว้ที่ /root/ ก่อน):
+#  หรือสั่งบรรทัดเดียว (โหลด zip จาก GitHub ให้เอง):
 #      curl -fsSL https://raw.githubusercontent.com/ZEROXGCK/xxtlonline/main/setup.sh | sudo bash
 #
-#  ใช้ xxtlonline_panel.zip ตามเดิมทุกประการ (สคริปต์นี้ไม่แก้ไฟล์ใด ๆ ใน zip)
+#  ใช้ xxtlonline_panel.zip ตามเดิม (ไม่แก้ zip ของคุณ — แค่แก้บั๊ก iptables ใน install.sh ที่แตกออกมาชั่วคราวให้อัตโนมัติ)
+#  ถ้าไม่พบ zip ข้างสคริปต์ (เช่นสั่งผ่าน curl | bash) จะโหลด zip จาก GitHub ให้เอง
 #  พอร์ต 22 = OpenSSH ของเครื่อง (ไม่ถูกย้าย/ไม่ถูกแย่ง)
 #  ผลลัพธ์ (โดเมนเดียว): พอร์ต 80 = VPN (xxtlonline-ws ตามต้นฉบับ) / พอร์ต 443 = nginx สำหรับเว็บ:
 #      https://โดเมน/         เว็บร้านค้า (wselx)
@@ -29,11 +30,10 @@
 #      ADMIN_USERNAME  ชื่อแอดมิน (ค่าเริ่มต้น admin)
 #      ADMIN_PASSWORD  รหัสแอดมิน (ไม่ตั้ง = สุ่มให้ แสดงตอนจบ + เก็บใน /root/xxtl-wselx-info.txt)
 #      EMAIL           อีเมลแจ้งเตือนใบรับรอง (ไม่ตั้ง = ไม่ใช้)
-#      WSELX_ZIP / XXTL_ZIP   path ของ zip (ไม่ตั้ง = หาข้างสคริปต์; xxtlonline ไม่โหลดจาก GitHub เด็ดขาด)
+#      WSELX_ZIP / XXTL_ZIP   path ของ zip (ไม่ตั้ง = หาข้างสคริปต์ ถ้าไม่เจอโหลดจาก GitHub)
+#      WSELX_URL / XXTL_URL   ลิงก์โหลด zip เอง (ไม่ตั้ง = ใช้ไฟล์ใน GitHub repo ด้านบน)
 #      SKIP_DNS_CHECK=1       ข้ามการตรวจ DNS (ไม่แนะนำ)
 #      SKIP_3XUI=1            ไม่ติดตั้ง 3x-ui
-#      SHOP_HTTPS_PORT พอร์ตร้านค้าตรง https://โดเมน:พอร์ต (ค่าเริ่มต้น 7778)
-#      DASH_HTTPS_PORT พอร์ตแดชบอร์ดตรง https://โดเมน:พอร์ต (ค่าเริ่มต้น 6787)
 # =====================================================================
 set -Eeuo pipefail
 # ถ้าสคริปต์หยุดกลางทาง ให้บอกว่าหยุดที่บรรทัดไหน/คำสั่งอะไร (ไม่หยุดเงียบ ๆ)
@@ -45,9 +45,9 @@ APP_DIR="${APP_DIR:-/opt/wselx}"
 GH_REPO="${GH_REPO:-ZEROXGCK/xxtlonline}"
 GH_BRANCH="${GH_BRANCH:-main}"
 RAW_BASE="https://raw.githubusercontent.com/$GH_REPO/$GH_BRANCH"
-WSELX_REMOTE_ZIP="${WSELX_REMOTE_ZIP:-wselx-sell.zip}"
-DASH_HTTPS_PORT="${DASH_HTTPS_PORT:-6787}"   # เปิดแดชบอร์ดตรงที่ https://โดเมน:6787 ด้วย (นอกจาก /panel/)
-SHOP_HTTPS_PORT="${SHOP_HTTPS_PORT:-7778}"   # เปิดร้านค้าตรงที่ https://โดเมน:7778 ด้วย (นอกจากพอร์ต 443)
+WSELX_REMOTE_ZIP="${WSELX_URL:-${WSELX_REMOTE_ZIP:-wselx-sell.zip}}"
+XXTL_REMOTE_ZIP="${XXTL_URL:-${XXTL_REMOTE_ZIP:-xxtlonline_panel.zip}}"
+DASH_HTTPS_PORT="${DASH_HTTPS_PORT:-8777}"   # เปิดแดชบอร์ดตรงที่ https://โดเมน:8777 ด้วย (นอกจาก /panel/)
 XUI_PORT=2053           # พอร์ตแผง 3x-ui (ฟัง 127.0.0.1 เท่านั้น เข้าผ่าน https://โดเมน/xui/)
 XUI_BASE=xui
 XXTL_CONF=/etc/xxtlonline/xxtlonline.conf
@@ -63,6 +63,7 @@ case "${1:-}" in -h|--help) sed -n '2,32p' "$0" 2>/dev/null || true; exit 0 ;; e
 [ "$(id -u)" -eq 0 ] || die "ต้องรันด้วย root — ใช้: sudo bash setup.sh"
 command -v apt-get >/dev/null && command -v systemctl >/dev/null || die "รองรับเฉพาะ Ubuntu/Debian (apt + systemd)"
 export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1   # กัน Ubuntu 22.04+ ถามเรื่องรีสตาร์ทบริการระหว่าง apt
 
 # ถามใช่/ไม่ใช่ (ไม่มี tty หรือ YES=1 = ตอบค่าเริ่มต้นอัตโนมัติ)
 ask_yn() {   # ask_yn "คำถาม" [y|n]  → คืน 0 = ใช่, 1 = ไม่
@@ -79,30 +80,21 @@ ask_yn() {   # ask_yn "คำถาม" [y|n]  → คืน 0 = ใช่, 1 = 
 find_src() {
   local name="$1" zipvar="$2" pattern="$3" marker="$4" remote="${5:-}" zip="" d
   zip="${!zipvar:-}"
-  for d in "$HERE/$name" "$PWD/$name" "/root/$name"; do
+  for d in "$HERE/$name" "$PWD/$name"; do
     [ -f "$d/$marker" ] && { echo "$d"; return 0; }
   done
   if [ -z "$zip" ]; then
-    # หา zip หลายที่ (รันผ่าน curl | bash จะไม่มีโฟลเดอร์สคริปต์ จึงไล่หาใน /root /tmp /home ด้วย)
-    zip="$(ls -1t "$HERE"/$pattern "$PWD"/$pattern /root/$pattern /tmp/$pattern /home/*/$pattern /opt/$pattern 2>/dev/null | head -n1 || true)"
-  fi
-  if [ -z "$zip" ] || [ ! -f "$zip" ]; then
-    # ตั้ง URL เองได้ เช่น XXTL_URL=https://.../xxtlonline_panel.zip (ไม่ตั้ง = ไม่โหลดจากที่ไหน)
-    local urlvar="${zipvar%_ZIP}_URL" url=""; url="${!urlvar:-}"
-    if [ -n "$url" ]; then
-      command -v curl >/dev/null || { apt-get update -qq; apt-get install -y -qq curl ca-certificates >/dev/null; }
-      zip="$WORK/$name.zip"; echo "ดาวน์โหลด $url" >&2
-      curl -fsSL "$url" -o "$zip" || { echo "โหลด $url ไม่สำเร็จ" >&2; return 1; }
-    fi
+    zip="$(ls -1t "$HERE"/$pattern "$PWD"/$pattern 2>/dev/null | head -n1 || true)"
   fi
   if [ -z "$zip" ] || [ ! -f "$zip" ]; then
     [ -n "$remote" ] || return 1
-    command -v curl >/dev/null || { apt-get update -qq; apt-get install -y -qq curl ca-certificates >/dev/null; }
-    zip="$WORK/$remote"
-    echo "ไม่พบ zip ในเครื่อง — ดาวน์โหลด $RAW_BASE/$remote" >&2
-    curl -fsSL "$RAW_BASE/$remote" -o "$zip" || { echo "โหลดไม่สำเร็จ (repo ต้องเป็น public และชื่อไฟล์ต้องตรง)" >&2; return 1; }
+    command -v curl >/dev/null || { apt-get update -qq >/dev/null; apt-get install -y -qq curl ca-certificates >/dev/null; }
+    local url="$remote"; case "$remote" in http://*|https://*) ;; *) url="$RAW_BASE/$remote" ;; esac
+    zip="$WORK/$name.zip"
+    echo "ไม่พบ zip ในเครื่อง — ดาวน์โหลด $url" >&2
+    curl -fsSL "$url" -o "$zip" || { echo "โหลดไม่สำเร็จ (repo ต้องเป็น public และชื่อไฟล์ต้องตรง) — หรือวาง zip ไว้ข้างสคริปต์" >&2; return 1; }
   fi
-  command -v unzip >/dev/null || { apt-get update -qq; apt-get install -y -qq unzip >/dev/null; }
+  command -v unzip >/dev/null || { apt-get update -qq >/dev/null; apt-get install -y -qq unzip >/dev/null; }
   local out="$WORK/$name"; mkdir -p "$out"
   unzip -oq "$zip" -d "$out"
   if [ -f "$out/$name/$marker" ]; then echo "$out/$name"
@@ -110,6 +102,28 @@ find_src() {
   else return 1; fi
 }
 
+
+# แก้บั๊กใน install.sh ของ xxtlonline (ทำกับสำเนาชั่วคราวที่แตกออกมา ไม่แตะ zip ต้นฉบับ):
+#  1) iptables -D/-F/-X XXT_ACCT ล้มเมื่อเครื่องใหม่ยังไม่มีกฎ → set -e ทำให้สคริปต์หยุดเงียบ ๆ หลัง [2/6]
+#  2) เพิ่ม ERR trap ให้บอกบรรทัดที่พังแทนการหยุดเงียบ
+patch_xxtl() {
+  local d="$1" f
+  command -v python3 >/dev/null || { apt-get update -qq >/dev/null; apt-get install -y -qq python3 >/dev/null; }
+  for f in "$d/install.sh" "$d/uninstall.sh"; do
+    [ -f "$f" ] || continue
+    python3 -I - "$f" <<'PY'
+import sys, re
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read(); o = s
+s = re.sub(r'(iptables -w -[DFX] [A-Za-z_ -]*?XXT_ACCT 2>/dev/null)(?! \|\| true);', r'\1 || true;', s)
+if p.endswith("install.sh") and "install.sh หยุดที่บรรทัด" not in s:
+    s = s.replace("set -euo pipefail\n",
+        "set -Eeuo pipefail\ntrap 'rc=$?; echo \"[x] install.sh หยุดที่บรรทัด $LINENO (รหัส $rc): $BASH_COMMAND\" >&2' ERR\n", 1)
+if s != o:
+    open(p, "w", encoding="utf-8").write(s)
+PY
+  done
+}
 
 # ---------- 0) เลือกว่าจะติดตั้งอะไร ----------
 MODE="${MODE:-}"
@@ -198,51 +212,35 @@ fi
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then ufw allow 22/tcp >/dev/null 2>&1 || true; fi
 
 if [ -z "$ADMIN_PASSWORD" ] && [ -n "$OLD_PW" ]; then PW_NOTE="$OLD_PW"; fi
-if [ -n "$ADMIN_PASSWORD" ]; then
-  ( umask 077; printf 'แอดมิน (ใช้ร่วมกันทุกระบบ)\n  ชื่อผู้ใช้   : %s\n  รหัสผ่าน    : %s\n' "$ADMIN_USERNAME" "$ADMIN_PASSWORD" > "$INFO_FILE" )
-  chmod 600 "$INFO_FILE"
-fi
 say "เริ่มติดตั้งสำหรับ $DOMAIN (IP $IP)"
 
 # ---------- 3) ซอร์สโค้ด (หาไฟล์ที่ต้องใช้ก่อน จะได้ไม่ติดตั้งครึ่งทางแล้วค่อยพบว่าไม่มีไฟล์) ----------
 XXTL_DIR=""; WSELX_DIR=""
 if [ "$INSTALL_PANEL" = 1 ]; then
-  XXTL_DIR="$(find_src xxtlonline XXTL_ZIP 'xxtlonline*.zip' install.sh "")" \
-    || die "ไม่พบ xxtlonline_panel.zip บนเครื่อง — อัปโหลดไฟล์ไว้ที่ /root/ ก่อน (เช่นจากเครื่องคุณ: scp xxtlonline_panel.zip wselx-sell.zip root@$IP:/root/) แล้วรันใหม่ หรือตั้ง XXTL_ZIP=/path/file.zip หรือ XXTL_URL=https://ลิงก์ไฟล์.zip"
-  echo "xxtlonline: $XXTL_DIR (ใช้ตามต้นฉบับ ไม่แก้ไข)"
+  XXTL_DIR="$(find_src xxtlonline XXTL_ZIP 'xxtlonline*.zip' install.sh "$XXTL_REMOTE_ZIP")" \
+    || die "หา/โหลด xxtlonline ไม่สำเร็จ — วาง xxtlonline_panel.zip ไว้ข้างสคริปต์ หรือตั้ง XXTL_ZIP=/path/file.zip"
+  # ถ้าเป็นโฟลเดอร์ที่วางไว้เอง ให้ทำสำเนาก่อนแก้ จะได้ไม่แตะของเดิม
+  case "$XXTL_DIR" in "$WORK"/*) ;; *) rm -rf "$WORK/xxtl-copy"; cp -a "$XXTL_DIR" "$WORK/xxtl-copy"; XXTL_DIR="$WORK/xxtl-copy" ;; esac
+  patch_xxtl "$XXTL_DIR"
+  echo "xxtlonline: $XXTL_DIR"
 fi
 if [ "$INSTALL_SHOP" = 1 ]; then
   WSELX_DIR="$(find_src wselx WSELX_ZIP 'wselx*.zip' server.js "$WSELX_REMOTE_ZIP")" \
-    || die "หา/โหลด wselx ไม่สำเร็จ — อัปโหลด wselx-sell.zip ไว้ที่ /root/ หรือตั้ง WSELX_ZIP=/path/file.zip หรือ WSELX_URL=https://ลิงก์ไฟล์.zip"
+    || die "หา/โหลด wselx ไม่สำเร็จ — วาง wselx-sell.zip ไว้ข้างสคริปต์ หรือตั้ง WSELX_ZIP=/path/file.zip"
   echo "wselx     : $WSELX_DIR"
 fi
-
-# 3x-ui ที่ติดตั้งไว้ก่อนแล้ว: ร้านค้าไม่รู้ชื่อผู้ใช้/รหัสผ่าน (3x-ui เก็บแบบแฮช อ่านกลับไม่ได้) ปุ่ม "เชื่อม 3x-ui" ในหน้าแอดมินจึงถูกซ่อน
-# -> ตั้ง 3x-ui ให้ใช้แอดมินร่วมของสคริปต์ (ตามที่แจ้งไว้ว่า "ใช้ร่วมทุกระบบ") แล้วส่งให้ร้านค้าผ่าน .env
-xui_sync_creds() {
-  local pw="${ADMIN_PASSWORD:-$OLD_PW}"
-  if [ ! -x /usr/local/x-ui/x-ui ]; then return 0; fi
-  if [ -n "$XUI_PASS_ENV" ]; then return 0; fi
-  if grep -q '^XUI_PASS=.\+' "$APP_DIR/.env" 2>/dev/null; then return 0; fi
-  if [ -z "$pw" ]; then
-    warn "พบ 3x-ui เดิมแต่ไม่ทราบรหัสแอดมิน — ปุ่ม \"เชื่อม 3x-ui\" จะไม่ขึ้น (รันสคริปต์ซ้ำแล้วใส่ ADMIN_PASSWORD หรือเพิ่มเซิร์ฟเวอร์ 3x-ui เองในหน้าแอดมิน)"
-    return 0
-  fi
-  echo "พบ 3x-ui เดิมที่ร้านค้ายังเชื่อมไม่ได้ — ตั้งชื่อผู้ใช้/รหัสผ่านของ 3x-ui ให้ตรงกับแอดมินร่วม (พอร์ต $XUI_PORT, path /$XUI_BASE/)"
-  if /usr/local/x-ui/x-ui setting -username "$ADMIN_USERNAME" -password "$pw" -port "$XUI_PORT" -webBasePath "$XUI_BASE" >/dev/null 2>&1; then
-    /usr/local/x-ui/x-ui setting -listenIP 127.0.0.1 >/dev/null 2>&1 || true
-    systemctl restart x-ui || true
-    sleep 2
-    if systemctl is-active --quiet x-ui; then XUI_PASS_ENV="$pw"; else warn "3x-ui ไม่ขึ้นหลังตั้งค่า — ดู: journalctl -u x-ui -n 30"; fi
-  else
-    warn "ตั้งค่า 3x-ui เดิมไม่สำเร็จ — ปุ่ม \"เชื่อม 3x-ui\" จะไม่ขึ้น ตั้งเองด้วยคำสั่ง x-ui"
-  fi
-}
 
 install_panel() {
 if [ "$INSTALL_SHOP" = 1 ] || [ -f "$APP_DIR/.env" ]; then ROOT_DIRECTIVE='proxy_pass http://127.0.0.1:3000;'; else ROOT_DIRECTIVE='return 302 /panel/;'; fi
 
-# ---------- 4) xxtlonline (ติดตั้งด้วย install.sh ตามต้นฉบับ ไม่แก้อะไร) ----------
+# ---------- 4) xxtlonline (ติดตั้งด้วย install.sh ของ zip) ----------
+# พอร์ต 80 ต้องว่างสำหรับ xxtlonline-ws — ถ้า nginx/apache2 ที่ติดมากับเครื่องจับอยู่ ให้ปิดก่อน
+if ! systemctl is-active --quiet xxtlonline-ws 2>/dev/null && ss -ltn 'sport = :80' 2>/dev/null | grep -q LISTEN; then
+  for svc in nginx apache2; do
+    if systemctl is-active --quiet "$svc" 2>/dev/null; then warn "พอร์ต 80 ถูก $svc ใช้อยู่ — หยุดและปิดชั่วคราวให้ VPN ใช้พอร์ต 80 (nginx จะถูกตั้งใหม่ให้ฟังพอร์ต 443 ภายหลัง)"; systemctl stop "$svc"; systemctl disable "$svc" >/dev/null 2>&1 || true; fi
+  done
+  ss -ltn 'sport = :80' | grep -q LISTEN && die "พอร์ต 80 ยังถูกโปรแกรมอื่นใช้อยู่ (ดู: ss -ltnp | grep :80) — ปิดโปรแกรมนั้นแล้วรันใหม่"
+fi
 say "ติดตั้ง xxtlonline"
 XXTLONLINE_DASH_USER="$ADMIN_USERNAME" XXTLONLINE_DASH_PASSWORD="$ADMIN_PASSWORD" \
   bash "$XXTL_DIR/install.sh" --yes \
@@ -273,8 +271,7 @@ XUI_OK=0; XUI_PASS_ENV=""
 if [ "${SKIP_3XUI:-0}" = 1 ]; then
   echo "ข้าม 3x-ui (SKIP_3XUI=1)"
 elif [ -x /usr/local/x-ui/x-ui ]; then
-  XUI_OK=1
-  if [ "$INSTALL_SHOP" = 1 ]; then xui_sync_creds; else echo "พบ 3x-ui เดิม — ไม่แตะค่าเดิม"; fi
+  echo "พบ 3x-ui เดิม — ไม่แตะค่าเดิม"; XUI_OK=1
 else
   say "ติดตั้ง 3x-ui"
   case "$(uname -m)" in x86_64|amd64) XA=amd64 ;; aarch64|arm64) XA=arm64 ;; *) XA="" ;; esac
@@ -331,12 +328,11 @@ else
 fi
 
 # ---------- 8) ตั้งค่า nginx ----------
-L6() { if [ -e /proc/net/if_inet6 ]; then echo "listen [::]:$1 ssl;"; fi; }
 cat > /etc/nginx/conf.d/wselx-xxtl.conf <<NGX
 # สร้างโดย setup.sh — ฟังพอร์ต 443 เท่านั้น (พอร์ต 80 เป็นของ xxtlonline-ws)
 server {
     listen 443 ssl;
-    $(L6 443)
+    listen [::]:443 ssl;
     server_name ${DOMAIN};
     ssl_certificate     ${SSL_CRT};
     ssl_certificate_key ${SSL_KEY};
@@ -387,7 +383,7 @@ if [ "$CERT_OK" = 1 ]; then
   cat > /etc/nginx/conf.d/xxtl-dash-port.conf <<NGX
 server {
     listen ${DASH_HTTPS_PORT} ssl;
-    $(L6 ${DASH_HTTPS_PORT})
+    listen [::]:${DASH_HTTPS_PORT} ssl;
     server_name ${DOMAIN};
     ssl_certificate     ${SSL_CRT};
     ssl_certificate_key ${SSL_KEY};
@@ -418,7 +414,6 @@ fi
 }
 
 install_shop() {
-  L6() { if [ -e /proc/net/if_inet6 ]; then echo "listen [::]:$1 ssl;"; fi; }
   PANEL_THERE=0; [ -f /etc/xxtlonline/dashboard.json ] && PANEL_THERE=1
   XXT_KEY=""
   if [ "$PANEL_THERE" = 1 ]; then
@@ -431,16 +426,13 @@ fi
 
   fi
   if [ "$XUI_OK" = 0 ] && [ -x /usr/local/x-ui/x-ui ]; then XUI_OK=1; fi
-  if [ "$XUI_OK" = 1 ]; then xui_sync_creds; fi
 # ---------- 7) wselx (ร้านค้า) ----------
 say "ติดตั้ง wselx"
 command -v git >/dev/null || { apt-get update -qq; apt-get install -y -qq git >/dev/null; }
 mkdir -p "$WSELX_SRC"
 [ -d "$WSELX_SRC/.git" ] || git -C "$WSELX_SRC" init -q -b main
-if [ "$(readlink -f "$WSELX_DIR")" != "$(readlink -f "$WSELX_SRC")" ]; then
-  find "$WSELX_SRC" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-  cp -a "$WSELX_DIR"/. "$WSELX_SRC"/
-fi
+find "$WSELX_SRC" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+cp -a "$WSELX_DIR"/. "$WSELX_SRC"/
 # กันบั๊ก BIGINT → string (ปุ่มสั่งซื้อกดไม่ได้) ถ้า zip รุ่นเก่ายังไม่มีแพตช์
 if ! grep -q "setTypeParser" "$WSELX_SRC/server.js"; then
   sed -i "0,/^const { Pool } = require('pg');/s//const { Pool, types: pgTypes } = require('pg');\npgTypes.setTypeParser(20, v => parseInt(v, 10));/" "$WSELX_SRC/server.js"
@@ -461,46 +453,6 @@ REPO_URL="$WSELX_SRC" BRANCH=main APP_DIR="$APP_DIR" \
     nginx -t >/dev/null 2>&1 && systemctl reload nginx || true
   fi
 
-  # ปุ่ม "เปิดแดชบอร์ด XXTLONLINE" ในหน้าแอดมิน: ถ้ามีพอร์ตตรง (6787) ให้ชี้ไปที่นั่น ไม่งั้นใช้ /panel/
-  if [ -f /etc/nginx/conf.d/wselx-xxtl.conf ] && grep -q "listen ${DASH_HTTPS_PORT} ssl;" /etc/nginx/conf.d/wselx-xxtl.conf \
-     && grep -q '^XXT_PANEL_URL=.\+' "$APP_DIR/.env" 2>/dev/null; then
-    if grep -q '^XXT_PANEL_WEB=' "$APP_DIR/.env"; then
-      sed -i "s|^XXT_PANEL_WEB=.*|XXT_PANEL_WEB=https://${DOMAIN}:${DASH_HTTPS_PORT}/|" "$APP_DIR/.env"
-    else
-      echo "XXT_PANEL_WEB=https://${DOMAIN}:${DASH_HTTPS_PORT}/" >> "$APP_DIR/.env"
-    fi
-    systemctl restart wselx || true
-  fi
-
-  # ร้านค้าที่ https://โดเมน:$SHOP_HTTPS_PORT (ใช้เมื่อมีใบรับรองจริง; ไม่แตะ 3x-ui/แดชบอร์ด)
-  rm -f /etc/nginx/conf.d/xxtl-shop-port.conf
-  if [ -s "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
-    cat > /etc/nginx/conf.d/xxtl-shop-port.conf <<NGX
-server {
-    listen ${SHOP_HTTPS_PORT} ssl;
-    $(L6 ${SHOP_HTTPS_PORT})
-    server_name ${DOMAIN};
-    ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
-    ssl_protocols       TLSv1.2 TLSv1.3;
-    client_max_body_size 15m;
-    location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_set_header Host              \$host;
-        proxy_set_header X-Real-IP         \$remote_addr;
-        proxy_set_header X-Forwarded-For   \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto https;
-    }
-}
-NGX
-    if nginx -t >/dev/null 2>&1; then
-      systemctl reload nginx || true
-      if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw allow "$SHOP_HTTPS_PORT"/tcp >/dev/null || true; fi
-    else
-      rm -f /etc/nginx/conf.d/xxtl-shop-port.conf; warn "เปิดร้านค้าที่พอร์ต $SHOP_HTTPS_PORT ไม่สำเร็จ (nginx -t ไม่ผ่าน) — ยังใช้ https://$DOMAIN/ ได้"
-    fi
-  fi
-
 }
 
 detect_state() {
@@ -515,7 +467,7 @@ detect_state() {
 write_info() {
   detect_state
   ( umask 077; {
-    [ "$HAVE_SHOP" = 1 ]  && echo "ร้านค้า        : https://$DOMAIN/$([ -f /etc/nginx/conf.d/xxtl-shop-port.conf ] && echo "  หรือ https://$DOMAIN:$SHOP_HTTPS_PORT")"
+    [ "$HAVE_SHOP" = 1 ]  && echo "ร้านค้า        : https://$DOMAIN/"
     if [ "$HAVE_PANEL" = 1 ]; then
       echo "แดชบอร์ด VPN  : $([ "$DASH_PORT_OK" = 1 ] && echo "https://$DOMAIN:$DASH_HTTPS_PORT  หรือ ")https://$DOMAIN/panel/"
       [ "$XUI_OK" = 1 ] && echo "3x-ui         : https://$DOMAIN/$XUI_BASE/   (สร้าง inbound แล้วใช้พอร์ตอื่นที่ไม่ใช่ 22/80/443 และเปิดด้วย ufw allow <พอร์ต>/tcp)"
@@ -529,7 +481,6 @@ write_info() {
       echo "  SSH + HTTP  : พอร์ต 80"
       echo "  HTTP Proxy  : พอร์ต 80 (ช่อง Proxy = ของค่าย, Address/Port ยังเป็นเครื่องนี้)"
       echo "  (พอร์ต 443 ใช้กับเว็บเท่านั้น ไม่ใช่ VPN)"
-      echo "  หมายเหตุ: เปิดแดชบอร์ดด้วย https:// เท่านั้น — http://$DOMAIN (พอร์ต 80) คือ VPN ไม่ใช่หน้าเว็บ จึงเข้าไม่ได้"
       echo "  Response    : 200 Connection established"
       echo "  Payload     : GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf][crlf]"
     fi
@@ -556,7 +507,6 @@ show_box() {
   echo "  ║  🔌 SSH เครื่อง : ssh root@$IP  (พอร์ต 22 ปกติ)"
   echo "  ╚══════════════════════════════════════════════════════════"
   printf '\033[0m'
-  [ "$HAVE_PANEL" != 1 ] || warn "ถ้าเปิดลิงก์จากข้างนอกไม่ได้ทั้งที่ตรวจข้างบนผ่าน = พอร์ตถูกบล็อกที่ Security Group/Firewall ของผู้ให้บริการ VPS — เปิด TCP 443, ${DASH_HTTPS_PORT} (แดชบอร์ด), ${SHOP_HTTPS_PORT} (ร้านค้า) และ 80 ที่หน้าเว็บผู้ให้บริการด้วย (ufw ในเครื่องอย่างเดียวไม่พอ)"
   [ "$CERT_OK" = 1 ] || warn "ยังไม่มี HTTPS จริง — เปิดลิงก์ด้านบนแล้วเบราว์เซอร์จะเตือนใบรับรอง (กดดำเนินการต่อได้) แล้วรันสคริปต์ซ้ำเมื่อ DNS พร้อม"
   return 0
 }
@@ -587,26 +537,6 @@ print("ผ่าน" if r.startswith(b"HTTP/1.1 ") else "ล้มเหลว")
 PY
 )"
     echo "   VPN WebSocket พอร์ต 80          → $vpn"
-    echo "   แดชบอร์ดตรง 127.0.0.1:8088      → HTTP $(curl -s -o /dev/null -w '%{http_code}' --max-time 8 -H "Host: $DOMAIN" http://127.0.0.1:8088/ || echo 000)"
-    # ลองล็อกอินแดชบอร์ดด้วยรหัสที่แสดงในกล่องสรุปจริง ๆ — ถ้าไม่ตรงจะบอกวิธีแก้ทันที
-    if [ -n "$PW_NOTE" ] && [[ "$PW_NOTE" != "("* ]]; then
-      local lc
-      lc="$(python3 - "$DOMAIN" "$ADMIN_USERNAME" "$PW_NOTE" <<'PY' 2>/dev/null || echo err
-import sys, json, http.client
-d, u, p = sys.argv[1:4]
-c = http.client.HTTPConnection("127.0.0.1", 8088, timeout=8)
-c.request("POST", "/api/login", json.dumps({"username": u, "password": p}),
-          {"Host": d, "Content-Type": "application/json", "X-Real-IP": "127.0.0.1"})
-print(c.getresponse().status)
-PY
-)"
-      if [ "$lc" = 200 ]; then echo "   ล็อกอินแดชบอร์ดด้วยรหัสด้านล่าง → ผ่าน"
-      else
-        echo "   ล็อกอินแดชบอร์ดด้วยรหัสด้านล่าง → ไม่ผ่าน (HTTP $lc)"
-        warn "รหัสที่แสดงไม่ตรงกับรหัสในแดชบอร์ด (มักเกิดเมื่อรันซ้ำหลังติดตั้งครั้งแรกหยุดกลางทาง) — ตั้งรหัสใหม่:"
-        echo "      printf '%s\n' 'รหัสใหม่ 8 ตัวขึ้นไป' | sudo python3 /opt/xxtlonline-dash/app.py --set-password --stdin --user $ADMIN_USERNAME"
-      fi
-    fi
   fi
 
   show_box
