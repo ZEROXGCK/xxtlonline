@@ -37,6 +37,9 @@
 #      XUI_PASSWORD   รหัส 3x-ui (แยกจากรหัสแอดมินอื่น; ไม่ตั้ง = สุ่มให้)
 #      XUI_ALLOW_IPS  จำกัดให้เข้า /xui/ ได้เฉพาะ IP เหล่านี้ คั่นด้วย , เช่น 1.2.3.4,5.6.7.0/24 (ไม่ตั้ง = ไม่จำกัด)
 #      XUI_FORCE=1    ติดตั้งทับ/อัปเกรด 3x-ui เป็น XUI_VERSION (ปลดล็อก → ติดตั้ง → ล็อกใหม่ เก็บบัญชี/inbound เดิม + สำรอง /etc/x-ui)
+#      XUI_TOKEN      API Token ของ 3x-ui (v3.0.2+) ให้ร้านค้าใช้แทนรหัสผ่านแอดมิน 3x-ui (สร้างที่ 3x-ui → Settings → API Token แล้วรัน setup.sh ซ้ำพร้อมตัวแปรนี้)
+#      DASH_ALLOW_IPS จำกัดให้เข้าแดชบอร์ด (/panel/ และพอร์ตตรง) ได้เฉพาะ IP เหล่านี้ คั่นด้วย , (ไม่ตั้ง = ไม่จำกัด) — ถ้าร้านค้าเครื่องอื่นเรียก API ผ่านโดเมนต้องใส่ IP ร้านนั้นด้วย
+#      DASH_HTTPS_PORT พอร์ตเข้าแดชบอร์ดตรง (https://โดเมน:พอร์ต) — ค่าเริ่มต้น 0 = ปิด (เข้าทาง /panel/ เท่านั้น); ต้องการเปิดเหมือนเดิมใส่ 8777
 #      NODE_MAJOR     Node.js รุ่นหลักของร้านค้า (ค่าเริ่มต้น 22; Node 20 หมดอายุสนับสนุนแล้ว)
 #  ถอนการติดตั้ง:  sudo bash setup.sh --uninstall        (เก็บข้อมูลไว้)
 #                  sudo PURGE=1 bash setup.sh --uninstall (ลบทุกอย่างรวมฐานข้อมูล/บัญชี VPN/3x-ui)
@@ -53,12 +56,14 @@ GH_BRANCH="${GH_BRANCH:-main}"
 RAW_BASE="https://raw.githubusercontent.com/$GH_REPO/$GH_BRANCH"
 WSELX_REMOTE_ZIP="${WSELX_URL:-${WSELX_REMOTE_ZIP:-wselx-sell.zip}}"
 XXTL_REMOTE_ZIP="${XXTL_URL:-${XXTL_REMOTE_ZIP:-xxtlonline_panel.zip}}"
-DASH_HTTPS_PORT="${DASH_HTTPS_PORT:-8777}"   # เปิดแดชบอร์ดตรงที่ https://โดเมน:8777 ด้วย (นอกจาก /panel/)
+DASH_HTTPS_PORT="${DASH_HTTPS_PORT:-0}"   # 0 = ปิดพอร์ตตรง (ปลอดภัยกว่า — เข้าทาง https://โดเมน/panel/); ตั้ง 8777 ถ้าต้องการเปิดเหมือนรุ่นก่อน
+DASH_ALLOW_IPS="${DASH_ALLOW_IPS:-}"
 XUI_VERSION="${XUI_VERSION:-v3.12.0}"   # 3x-ui รุ่นล่าสุดที่ตรวจแล้ว (8 ธ.ค. 2026) — ติดตั้งแล้วล็อกไว้ ไม่ให้อัปเดต (เปลี่ยนรุ่น: XUI_FORCE=1 XUI_VERSION=vX.Y.Z bash setup.sh ...)
 XUI_PORT=2053           # พอร์ตแผง 3x-ui (ฟัง 127.0.0.1 เท่านั้น เข้าผ่าน https://โดเมน/xui/)
 XUI_BASE=xui
 NODE_MAJOR="${NODE_MAJOR:-22}"
 XUI_ALLOW_IPS="${XUI_ALLOW_IPS:-}"
+XUI_TOKEN="${XUI_TOKEN:-}"
 XUI_UPGRADE=0
 XXTL_CONF=/etc/xxtlonline/xxtlonline.conf
 INFO_FILE=/root/xxtl-wselx-info.txt
@@ -69,7 +74,7 @@ say()  { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m[!] %s\033[0m\n' "$*"; }
 die()  { printf '\033[1;31m[x] %s\033[0m\n' "$*" >&2; exit 1; }
 
-case "${1:-}" in -h|--help) sed -n '2,43p' "$0" 2>/dev/null || true; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,46p' "$0" 2>/dev/null || true; exit 0 ;; esac
 [ "$(id -u)" -eq 0 ] || die "ต้องรันด้วย root — ใช้: sudo bash setup.sh"
 command -v apt-get >/dev/null && command -v systemctl >/dev/null || die "รองรับเฉพาะ Ubuntu/Debian (apt + systemd)"
 export DEBIAN_FRONTEND=noninteractive
@@ -471,6 +476,17 @@ if [ -n "$XUI_ALLOW_IPS" ]; then
   XUI_ACL+="        deny all;"$'\n'
   echo "จำกัด /xui/ ให้เข้าได้เฉพาะ: $XUI_ALLOW_IPS"
 fi
+DASH_ACL=""
+if [ -n "$DASH_ALLOW_IPS" ]; then
+  IFS=',' read -ra _dips <<<"$DASH_ALLOW_IPS"
+  for _ip in "${_dips[@]}"; do
+    _ip="${_ip//[[:space:]]/}"
+    [[ "$_ip" =~ ^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$ ]] || die "DASH_ALLOW_IPS มีค่าไม่ถูกต้อง: '$_ip'"
+    DASH_ACL+="        allow ${_ip};"$'\n'
+  done
+  DASH_ACL+="        allow 127.0.0.1;"$'\n'"        deny all;"$'\n'
+  echo "จำกัดแดชบอร์ดให้เข้าได้เฉพาะ: $DASH_ALLOW_IPS"
+fi
 cat > /etc/nginx/conf.d/wselx-xxtl.conf <<NGX
 # สร้างโดย setup.sh — ฟังพอร์ต 443 เท่านั้น (พอร์ต 80 เป็นของ xxtlonline-ws)
 server {
@@ -485,6 +501,7 @@ server {
     # แดชบอร์ด xxtlonline อยู่ที่ /panel/
     location = /panel { return 301 /panel/; }
     location /panel/ {
+${DASH_ACL}
         client_max_body_size 8k;
         proxy_pass http://127.0.0.1:8088/;
         proxy_http_version 1.1;
@@ -523,7 +540,7 @@ NGX
 # แดชบอร์ดที่ https://โดเมน:$DASH_HTTPS_PORT (ใช้เมื่อได้ใบรับรองจริงเท่านั้น)
 DASH_PORT_OK=0
 rm -f /etc/nginx/conf.d/xxtl-dash-port.conf
-if [ "$CERT_OK" = 1 ]; then
+if [ "$CERT_OK" = 1 ] && [ "$DASH_HTTPS_PORT" != 0 ]; then
   cat > /etc/nginx/conf.d/xxtl-dash-port.conf <<NGX
 server {
     listen ${DASH_HTTPS_PORT} ssl;
@@ -534,6 +551,7 @@ server {
     ssl_protocols       TLSv1.2 TLSv1.3;
     add_header Strict-Transport-Security "max-age=31536000" always;
     client_max_body_size 8k;
+${DASH_ACL}
     location / {
         proxy_pass http://127.0.0.1:8088;
         proxy_http_version 1.1;
@@ -554,6 +572,7 @@ systemctl restart nginx || die "nginx ไม่ขึ้น (ตรวจพอ�
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow 80/tcp >/dev/null || true; ufw allow 443/tcp >/dev/null || true
   [ "$DASH_PORT_OK" != 1 ] || ufw allow "$DASH_HTTPS_PORT"/tcp >/dev/null || true
+  [ "$DASH_PORT_OK" = 1 ] || ufw delete allow 8777/tcp >/dev/null 2>&1 || true   # ปิดพอร์ตตรงรุ่นเก่า (ถ้าเคยเปิดไว้)
 fi
 }
 
@@ -602,7 +621,7 @@ git -C "$WSELX_SRC" -c user.name=setup -c user.email=setup@localhost commit -qm 
 NONINTERACTIVE=1 SKIP_NGINX="$PANEL_THERE" DOMAIN="$DOMAIN" EMAIL="$EMAIL" \
 ADMIN_USERNAME="$ADMIN_USERNAME" ADMIN_PASSWORD="$([ "$FRESH_SHOP" = 1 ] && echo "$ADMIN_PASSWORD" || true)" \
 XXT_LINK_KEY="$XXT_KEY" XXT_PANEL_URL="$([ "$PANEL_THERE" = 1 ] && echo "http://127.0.0.1:8088")" \
-XUI_PANEL_URL="$([ "$XUI_OK" = 1 ] && echo "http://127.0.0.1:$XUI_PORT/$XUI_BASE")" XUI_USER="$([ -n "$XUI_PASS_ENV" ] && echo "$ADMIN_USERNAME")" XUI_PASS="$XUI_PASS_ENV" \
+XUI_PANEL_URL="$([ "$XUI_OK" = 1 ] && echo "http://127.0.0.1:$XUI_PORT/$XUI_BASE")" XUI_USER="$([ -n "$XUI_PASS_ENV" ] && echo "$ADMIN_USERNAME")" XUI_PASS="$XUI_PASS_ENV" XUI_TOKEN="$XUI_TOKEN" \
 REPO_URL="$WSELX_SRC" BRANCH=main APP_DIR="$APP_DIR" \
   bash "$WSELX_SRC/install.sh"
 
