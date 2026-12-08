@@ -19,7 +19,7 @@
 #      https://โดเมน/xui/     แผง 3x-ui (VLESS/VMess) — ติดตั้งให้ด้วย
 #      พอร์ต 80               แอป VPN (NPV/NetMod/HTTP Custom: SSH + HTTP/WebSocket)
 #      พอร์ต 443              เว็บเท่านั้น (ร้านค้า / แดชบอร์ด / 3x-ui) — ไม่ใช่ VPN
-#      แอดมิน: ชื่อผู้ใช้/รหัสผ่านชุดเดียวกันทั้งร้านค้า แดชบอร์ด และ 3x-ui
+#      แอดมิน: ชื่อผู้ใช้เดียวกันทุกระบบ — รหัสผ่านร้านค้า+แดชบอร์ดชุดเดียวกัน ส่วน 3x-ui ใช้รหัสแยก (สุ่มให้)
 #      ในหน้าแอดมินร้านค้า (เมนูเซิร์ฟเวอร์) มีปุ่ม "เชื่อมแดชบอร์ด" และ "เชื่อม 3x-ui" อัตโนมัติ
 #
 #  ตัวแปรที่ตั้งเองได้ (ไม่ตั้งก็ได้):
@@ -34,6 +34,12 @@
 #      WSELX_URL / XXTL_URL   ลิงก์โหลด zip เอง (ไม่ตั้ง = ใช้ไฟล์ใน GitHub repo ด้านบน)
 #      SKIP_DNS_CHECK=1       ข้ามการตรวจ DNS (ไม่แนะนำ)
 #      SKIP_3XUI=1            ไม่ติดตั้ง 3x-ui
+#      XUI_PASSWORD   รหัส 3x-ui (แยกจากรหัสแอดมินอื่น; ไม่ตั้ง = สุ่มให้)
+#      XUI_ALLOW_IPS  จำกัดให้เข้า /xui/ ได้เฉพาะ IP เหล่านี้ คั่นด้วย , เช่น 1.2.3.4,5.6.7.0/24 (ไม่ตั้ง = ไม่จำกัด)
+#      XUI_FORCE=1    ติดตั้งทับ/อัปเกรด 3x-ui เป็น XUI_VERSION (ปลดล็อก → ติดตั้ง → ล็อกใหม่ เก็บบัญชี/inbound เดิม + สำรอง /etc/x-ui)
+#      NODE_MAJOR     Node.js รุ่นหลักของร้านค้า (ค่าเริ่มต้น 22; Node 20 หมดอายุสนับสนุนแล้ว)
+#  ถอนการติดตั้ง:  sudo bash setup.sh --uninstall        (เก็บข้อมูลไว้)
+#                  sudo PURGE=1 bash setup.sh --uninstall (ลบทุกอย่างรวมฐานข้อมูล/บัญชี VPN/3x-ui)
 # =====================================================================
 set -Eeuo pipefail
 # ถ้าสคริปต์หยุดกลางทาง ให้บอกว่าหยุดที่บรรทัดไหน/คำสั่งอะไร (ไม่หยุดเงียบ ๆ)
@@ -48,9 +54,12 @@ RAW_BASE="https://raw.githubusercontent.com/$GH_REPO/$GH_BRANCH"
 WSELX_REMOTE_ZIP="${WSELX_URL:-${WSELX_REMOTE_ZIP:-wselx-sell.zip}}"
 XXTL_REMOTE_ZIP="${XXTL_URL:-${XXTL_REMOTE_ZIP:-xxtlonline_panel.zip}}"
 DASH_HTTPS_PORT="${DASH_HTTPS_PORT:-8777}"   # เปิดแดชบอร์ดตรงที่ https://โดเมน:8777 ด้วย (นอกจาก /panel/)
-XUI_VERSION="${XUI_VERSION:-v2.9.4}"   # เวอร์ชัน 3x-ui ที่ติดตั้งและล็อกไว้ (ตั้ง XUI_VERSION=vX.Y.Z เพื่อเปลี่ยนเวอร์ชันที่ล็อก)
+XUI_VERSION="${XUI_VERSION:-v3.12.0}"   # 3x-ui รุ่นล่าสุดที่ตรวจแล้ว (8 ธ.ค. 2026) — ติดตั้งแล้วล็อกไว้ ไม่ให้อัปเดต (เปลี่ยนรุ่น: XUI_FORCE=1 XUI_VERSION=vX.Y.Z bash setup.sh ...)
 XUI_PORT=2053           # พอร์ตแผง 3x-ui (ฟัง 127.0.0.1 เท่านั้น เข้าผ่าน https://โดเมน/xui/)
 XUI_BASE=xui
+NODE_MAJOR="${NODE_MAJOR:-22}"
+XUI_ALLOW_IPS="${XUI_ALLOW_IPS:-}"
+XUI_UPGRADE=0
 XXTL_CONF=/etc/xxtlonline/xxtlonline.conf
 INFO_FILE=/root/xxtl-wselx-info.txt
 WORK="$(mktemp -d)"
@@ -60,7 +69,7 @@ say()  { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m[!] %s\033[0m\n' "$*"; }
 die()  { printf '\033[1;31m[x] %s\033[0m\n' "$*" >&2; exit 1; }
 
-case "${1:-}" in -h|--help) sed -n '2,32p' "$0" 2>/dev/null || true; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,43p' "$0" 2>/dev/null || true; exit 0 ;; esac
 [ "$(id -u)" -eq 0 ] || die "ต้องรันด้วย root — ใช้: sudo bash setup.sh"
 command -v apt-get >/dev/null && command -v systemctl >/dev/null || die "รองรับเฉพาะ Ubuntu/Debian (apt + systemd)"
 export DEBIAN_FRONTEND=noninteractive
@@ -126,6 +135,8 @@ PY
   done
 }
 
+# ปลดล็อกไฟล์ 3x-ui (ก่อนอัปเกรด/ถอนการติดตั้ง — chattr +i ทำให้เขียนทับ/ลบไม่ได้)
+xui_unlock() { chattr -i /usr/local/x-ui/x-ui /usr/local/x-ui/x-ui.sh /usr/bin/x-ui 2>/dev/null || true; }
 # ล็อกเวอร์ชัน 3x-ui: (1) ปิดคำสั่งอัปเดตใน x-ui.sh / คำสั่ง x-ui  (2) chattr +i กันไฟล์โปรแกรมถูกเขียนทับ
 # ปลดล็อก (ถ้าต้องการอัปเดตเอง): chattr -i /usr/local/x-ui/x-ui /usr/local/x-ui/x-ui.sh /usr/bin/x-ui
 xui_lock() {
@@ -142,7 +153,7 @@ if "__locked()" not in s:
     def stub(m):
         n = m.group(1)
         return ('%s() {\n    echo "3x-ui ถูกล็อกไว้ที่ %s — ไม่อนุญาตให้อัปเดต (ปลดล็อก: chattr -i /usr/local/x-ui/x-ui /usr/local/x-ui/x-ui.sh /usr/bin/x-ui)"\n    return 1\n}\n%s__locked() {' % (n, ver, n))
-    n = re.sub(r'^(update|update_menu|update_shell|legacy_version)\(\) \{', stub, s, flags=re.M)
+    n = re.sub(r'^(update|update_menu|update_shell|update_dev|legacy_version)\(\) \{', stub, s, flags=re.M)
     if n != s:
         open(p, "w", encoding="utf-8", errors="surrogateescape").write(n)
 PY
@@ -151,6 +162,79 @@ PY
   chattr +i /usr/local/x-ui/x-ui /usr/local/x-ui/x-ui.sh /usr/bin/x-ui 2>/dev/null || true
 }
 
+# ---------- ถอนการติดตั้ง:  sudo bash setup.sh --uninstall   (PURGE=1 = ลบข้อมูลทั้งหมดด้วย) ----------
+do_uninstall() {
+  local PURGE="${PURGE:-0}" s f u c
+  say "ถอนการติดตั้ง wselx + xxtlonline + 3x-ui"
+  if [ "$PURGE" = 1 ]; then
+    warn "PURGE=1 — จะลบข้อมูลทั้งหมด: ฐานข้อมูลร้านค้า, .env (DATA_KEY), บัญชี VPN, 3x-ui, ไฟล์สำรองรหัส — ย้อนกลับไม่ได้ (สำรองก่อน)"
+    if [ "${YES:-0}" != 1 ] && [ -r /dev/tty ]; then
+      read -r -p "  พิมพ์ DELETE เพื่อยืนยัน: " c </dev/tty || c=""
+      [ "$c" = DELETE ] || { echo "ยกเลิก"; exit 0; }
+    fi
+  else
+    ask_yn "ถอนบริการทั้งหมด (เก็บข้อมูล/ฐานข้อมูล/บัญชีไว้ — ใส่ PURGE=1 ถ้าต้องการลบ) ยืนยันไหม?" n || { echo "ยกเลิก"; exit 0; }
+  fi
+
+  # ข้อมูลที่ต้องลบก่อนเอาโปรแกรมออก (ต้องใช้ xxtlonline-tune / รายชื่อ user)
+  if [ "$PURGE" = 1 ]; then
+    [ ! -x /usr/local/bin/xxtlonline-tune ] || /usr/local/bin/xxtlonline-tune --remove || true
+    if [ -d /etc/xxtlonline/exp ]; then
+      for f in /etc/xxtlonline/exp/*; do
+        [ -f "$f" ] || continue
+        u="$(basename "$f")"; pkill -KILL -u "$u" 2>/dev/null || true; userdel -f "$u" 2>/dev/null && echo "ลบ user VPN $u" || true
+      done
+    fi
+  fi
+
+  # wselx
+  systemctl disable --now wselx-updater.path wselx-updater.service wselx >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/wselx.service /etc/systemd/system/wselx-updater.service /etc/systemd/system/wselx-updater.path \
+        /etc/cron.d/wselx-backup /usr/local/bin/wselx-backup /usr/local/bin/wselx-menu
+  if [ "$(readlink /usr/local/bin/menu 2>/dev/null)" = "/usr/local/bin/wselx-menu" ]; then rm -f /usr/local/bin/menu; fi
+  rm -rf /var/lib/wselx-update /run/wselx-menu.run
+
+  # 3x-ui (ต้องปลด chattr +i ก่อน ไม่งั้นลบไม่ได้)
+  xui_unlock
+  systemctl disable --now x-ui >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/x-ui.service /usr/bin/x-ui
+  rm -rf /usr/local/x-ui
+
+  # xxtlonline
+  for s in xxtlonline-acct xxtlonline-dash xxtlonline-ws xxtlonline-udpgw xxtlonline-dropbear; do
+    systemctl disable --now "$s" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/$s.service"
+  done
+  rm -f /usr/local/bin/xxtlonline /usr/local/bin/xxtlonline-ws /usr/local/bin/xxtlonline-acct /usr/local/bin/xxtlonline-https \
+        /usr/local/bin/xxtlonline-tune /etc/cron.d/xxtlonline
+  rm -rf /opt/xxtlonline-dash
+  if command -v iptables >/dev/null 2>&1; then iptables -w -D OUTPUT -j XXT_ACCT 2>/dev/null || true; iptables -w -F XXT_ACCT 2>/dev/null || true; iptables -w -X XXT_ACCT 2>/dev/null || true; fi
+
+  # nginx + ต่ออายุใบรับรอง
+  rm -f /etc/nginx/conf.d/wselx-xxtl.conf /etc/nginx/conf.d/xxtl-dash-port.conf /etc/cron.d/xxtl-certbot-renew
+  if systemctl is-active --quiet nginx 2>/dev/null; then nginx -t >/dev/null 2>&1 && systemctl reload nginx || true; fi
+  # ถอน hook ที่สั่งหยุด/เปิด xxtlonline-ws ออกจาก certbot (ไม่งั้นต่ออายุจะล้มเพราะไม่มี service นี้แล้ว) และคืน certbot.timer
+  for f in /etc/letsencrypt/renewal/*.conf; do
+    [ -f "$f" ] || continue
+    sed -i '/^pre_hook = systemctl stop xxtlonline-ws/d; /^post_hook = systemctl start xxtlonline-ws/d' "$f" || true
+  done
+  systemctl enable --now certbot.timer >/dev/null 2>&1 || true
+  systemctl daemon-reload
+
+  if [ "$PURGE" = 1 ]; then
+    (cd / && runuser -u postgres -- psql -qc "DROP DATABASE IF EXISTS wselx" -c "DROP ROLE IF EXISTS wselx") 2>/dev/null || true
+    userdel wselx 2>/dev/null || true
+    rm -rf /opt/wselx /opt/wselx-src /etc/xxtlonline /etc/x-ui /var/backups/wselx "$INFO_FILE" /var/log/wselx-backup.log
+    say "ถอนการติดตั้งและลบข้อมูลทั้งหมดแล้ว ✅"
+    echo "  เหลือ (ลบเองถ้าต้องการ): ใบรับรอง → certbot delete --cert-name <โดเมน> | แพ็กเกจ → apt remove nginx certbot postgresql nodejs dropbear-bin"
+  else
+    say "ถอนบริการแล้ว ✅ (ข้อมูลยังอยู่)"
+    echo "  เก็บไว้: /opt/wselx (.env + DATA_KEY), ฐานข้อมูล wselx, /etc/xxtlonline (บัญชี VPN), /etc/x-ui, $INFO_FILE"
+    echo "  ลบข้อมูลทั้งหมด: sudo PURGE=1 bash setup.sh --uninstall"
+  fi
+  echo "  ufw ไม่ถูกแก้ไข — ปิดพอร์ตที่ไม่ใช้เอง: ufw delete allow 80/tcp ฯลฯ"
+}
+case "${1:-}" in --uninstall|uninstall) do_uninstall; exit 0 ;; esac
 # ---------- 0) เลือกว่าจะติดตั้งอะไร ----------
 MODE="${MODE:-}"
 if [ -z "$MODE" ] && [ -r /dev/tty ]; then
@@ -208,10 +292,17 @@ ADMIN_USERNAME="${ADMIN_USERNAME:-admin}"
 FRESH_SHOP=0; if [ "$INSTALL_SHOP" = 1 ] && [ ! -f "$APP_DIR/.env" ]; then FRESH_SHOP=1; fi
 FRESH_DASH=0; if [ "$INSTALL_PANEL" = 1 ] && [ ! -f /etc/xxtlonline/dashboard.json ]; then FRESH_DASH=1; fi
 FRESH_XUI=0;  if [ "$INSTALL_PANEL" = 1 ] && [ "${SKIP_3XUI:-0}" != 1 ] && [ ! -x /usr/local/x-ui/x-ui ]; then FRESH_XUI=1; fi
+XUI_PASSWORD="${XUI_PASSWORD:-}"
+XUI_OLD_PW="$(awk -F': *' '/3x-ui Password/{print $2; exit}' "$INFO_FILE" 2>/dev/null || true)"
+case "$XUI_OLD_PW" in "("*) XUI_OLD_PW="" ;; esac
+if [ "$FRESH_XUI" = 1 ]; then
+  [ -n "$XUI_PASSWORD" ] || XUI_PASSWORD="$(openssl rand -hex 10)"
+  [[ "$XUI_PASSWORD" =~ ^[A-Za-z0-9\!@%^*_+=.,-]{8,}$ ]] || die "XUI_PASSWORD ไม่ถูกต้อง (อย่างน้อย 8 ตัว ใช้ a-z A-Z 0-9 !@%^*_+=.,-)"
+fi
 PW_NOTE="(ใช้รหัสเดิมของการติดตั้งก่อนหน้า)"
 if [ "$FRESH_SHOP" = 1 ] || [ "$FRESH_DASH" = 1 ] || [ "$FRESH_XUI" = 1 ]; then
   if [ -z "$ADMIN_PASSWORD" ] && [ -n "$OLD_PW" ]; then
-    ADMIN_PASSWORD="$OLD_PW"; echo "   ใช้รหัสแอดมินชุดเดิมจากการติดตั้งก่อนหน้า (ทุกระบบใช้รหัสเดียวกัน)"
+    ADMIN_PASSWORD="$OLD_PW"; echo "   ใช้รหัสแอดมินชุดเดิมจากการติดตั้งก่อนหน้า (ร้านค้า/แดชบอร์ดใช้รหัสเดียวกัน)"
   fi
   if [ -z "$ADMIN_PASSWORD" ] && [ -r /dev/tty ]; then
     while :; do
@@ -238,6 +329,7 @@ fi
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then ufw allow 22/tcp >/dev/null 2>&1 || true; fi
 
 if [ -z "$ADMIN_PASSWORD" ] && [ -n "$OLD_PW" ]; then PW_NOTE="$OLD_PW"; fi
+XUI_PW_NOTE="${XUI_PASSWORD:-$XUI_OLD_PW}"; [ -n "$XUI_PW_NOTE" ] || XUI_PW_NOTE="(ตามที่ตั้งไว้เดิม)"
 say "เริ่มติดตั้งสำหรับ $DOMAIN (IP $IP)"
 
 # ---------- 3) ซอร์สโค้ด (หาไฟล์ที่ต้องใช้ก่อน จะได้ไม่ติดตั้งครึ่งทางแล้วค่อยพบว่าไม่มีไฟล์) ----------
@@ -296,28 +388,34 @@ rm -f /etc/letsencrypt/renewal-hooks/deploy/xxtlonline-ws.sh   # hook ของ�
 XUI_OK=0; XUI_PASS_ENV=""
 if [ "${SKIP_3XUI:-0}" = 1 ]; then
   echo "ข้าม 3x-ui (SKIP_3XUI=1)"
-elif [ -x /usr/local/x-ui/x-ui ]; then
+elif [ -x /usr/local/x-ui/x-ui ] && [ "${XUI_FORCE:-0}" != 1 ]; then
   echo "พบ 3x-ui เดิม — ไม่แตะค่าเดิม"; XUI_OK=1
-  [ "$(cat /usr/local/x-ui/.pinned-version 2>/dev/null)" = "$XUI_VERSION" ] || warn "3x-ui เดิมไม่ได้ล็อกที่ $XUI_VERSION — ถ้าต้องการ ใช้ menu ข้อ 18 เพื่อติดตั้งทับเป็น $XUI_VERSION และล็อก"
+  [ "$(cat /usr/local/x-ui/.pinned-version 2>/dev/null)" = "$XUI_VERSION" ] || warn "3x-ui เดิมไม่ได้ล็อกที่ $XUI_VERSION — ถ้าต้องการอัปเกรดและล็อก รัน: XUI_FORCE=1 bash setup.sh <โดเมน> (เก็บบัญชี/inbound เดิม)"
 else
   say "ติดตั้ง 3x-ui $XUI_VERSION (ล็อกเวอร์ชัน ไม่ให้อัปเดต)"
+  if [ -x /usr/local/x-ui/x-ui ]; then   # มาถึงตรงนี้ทั้งที่มีอยู่แล้ว = XUI_FORCE=1 (อัปเกรดทับ)
+    XUI_UPGRADE=1
+    warn "XUI_FORCE=1 — ติดตั้งทับ 3x-ui เป็น $XUI_VERSION (เก็บบัญชี/inbound เดิม สำรองไว้ที่ /etc/x-ui.bak-*)"
+    cp -a /etc/x-ui "/etc/x-ui.bak-$(date +%F-%H%M%S)" 2>/dev/null || true
+    xui_unlock; systemctl stop x-ui 2>/dev/null || true
+  fi
   case "$(uname -m)" in x86_64|amd64) XA=amd64 ;; aarch64|arm64) XA=arm64 ;; *) XA="" ;; esac
   if [ -z "$XA" ]; then warn "สถาปัตยกรรม $(uname -m) ไม่รองรับในสคริปต์ — ข้าม 3x-ui"
   elif curl -fsSL --retry 3 --max-time 180 -o "$WORK/xui.tgz" "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION/x-ui-linux-$XA.tar.gz" \
        && tar -xzf "$WORK/xui.tgz" -C /usr/local && [ -f /usr/local/x-ui/x-ui ]; then
     cd /usr/local/x-ui
-    chmod +x x-ui x-ui.sh bin/xray-linux-* 2>/dev/null || true
+    chmod +x x-ui x-ui.sh bin/xray-linux-* bin/mtg-linux-* 2>/dev/null || true
     cp -f x-ui.sh /usr/bin/x-ui; chmod +x /usr/bin/x-ui
     cp -f x-ui.service.debian /etc/systemd/system/x-ui.service 2>/dev/null || cp -f x-ui.service /etc/systemd/system/x-ui.service
     cd /
-    /usr/local/x-ui/x-ui setting -username "$ADMIN_USERNAME" -password "$ADMIN_PASSWORD" -port "$XUI_PORT" -webBasePath "$XUI_BASE" >/dev/null 2>&1 \
+    [ "$XUI_UPGRADE" = 1 ] || /usr/local/x-ui/x-ui setting -username "$ADMIN_USERNAME" -password "$XUI_PASSWORD" -port "$XUI_PORT" -webBasePath "$XUI_BASE" >/dev/null 2>&1 \
       || warn "ตั้งค่า 3x-ui อัตโนมัติไม่สำเร็จ — ตั้งเองด้วยคำสั่ง x-ui"
-    /usr/local/x-ui/x-ui setting -listenIP 127.0.0.1 >/dev/null 2>&1 \
+    [ "$XUI_UPGRADE" = 1 ] || /usr/local/x-ui/x-ui setting -listenIP 127.0.0.1 >/dev/null 2>&1 \
       || warn "3x-ui รุ่นนี้ไม่รองรับ -listenIP — แผงอาจเปิดที่พอร์ต $XUI_PORT ตรง ๆ (ufw บล็อกไว้ให้ ถ้าเปิดใช้งาน)"
     /usr/local/x-ui/x-ui migrate >/dev/null 2>&1 || true
     systemctl daemon-reload; systemctl enable x-ui >/dev/null 2>&1; systemctl restart x-ui
     sleep 2
-    if systemctl is-active --quiet x-ui; then XUI_OK=1; XUI_PASS_ENV="$ADMIN_PASSWORD"; xui_lock; else journalctl -u x-ui -n 15 --no-pager || true; warn "3x-ui ไม่ขึ้น — ดู log ด้านบน"; fi
+    if systemctl is-active --quiet x-ui; then XUI_OK=1; [ "$XUI_UPGRADE" = 1 ] || XUI_PASS_ENV="$XUI_PASSWORD"; xui_lock; else journalctl -u x-ui -n 15 --no-pager || true; warn "3x-ui ไม่ขึ้น — ดู log ด้านบน"; fi
   else
     warn "โหลด 3x-ui ไม่สำเร็จ (ต้องเข้า github.com ได้) — ข้ามไปก่อน รันสคริปต์ซ้ำเมื่อพร้อม"
   fi
@@ -354,7 +452,25 @@ else
   SSL_CRT=/etc/xxtlonline/ssl/cert.pem; SSL_KEY=/etc/xxtlonline/ssl/key.pem
 fi
 
+# ต่ออายุใบรับรองเวลาคงที่ตี 4 แทน certbot.timer (ที่รันเวลาสุ่มทั้งวัน) — ตอนต่ออายุจริง (เหลือ <30 วัน) VPN จะหลุดไม่กี่วินาที
+if [ "$CERT_OK" = 1 ]; then
+  systemctl disable --now certbot.timer >/dev/null 2>&1 || true
+  printf '%s\n' "0 4 * * * root $(command -v certbot) renew --quiet" > /etc/cron.d/xxtl-certbot-renew
+  chmod 644 /etc/cron.d/xxtl-certbot-renew
+  echo "ตั้งต่ออายุใบรับรองอัตโนมัติ: ทุกวัน 04:00 (ตรวจ: sudo certbot renew --dry-run — VPN จะหลุดสั้น ๆ ระหว่างทดสอบ)"
+fi
 # ---------- 8) ตั้งค่า nginx ----------
+XUI_ACL=""
+if [ -n "$XUI_ALLOW_IPS" ]; then
+  IFS=',' read -ra _ips <<<"$XUI_ALLOW_IPS"
+  for _ip in "${_ips[@]}"; do
+    _ip="${_ip//[[:space:]]/}"
+    [[ "$_ip" =~ ^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$ ]] || die "XUI_ALLOW_IPS มีค่าไม่ถูกต้อง: '$_ip'"
+    XUI_ACL+="        allow ${_ip};"$'\n'
+  done
+  XUI_ACL+="        deny all;"$'\n'
+  echo "จำกัด /xui/ ให้เข้าได้เฉพาะ: $XUI_ALLOW_IPS"
+fi
 cat > /etc/nginx/conf.d/wselx-xxtl.conf <<NGX
 # สร้างโดย setup.sh — ฟังพอร์ต 443 เท่านั้น (พอร์ต 80 เป็นของ xxtlonline-ws)
 server {
@@ -382,6 +498,7 @@ server {
     # แผง 3x-ui (webBasePath = /${XUI_BASE}/)
     location = /${XUI_BASE} { return 301 /${XUI_BASE}/; }
     location /${XUI_BASE}/ {
+${XUI_ACL}
         client_max_body_size 8m;
         proxy_pass http://127.0.0.1:${XUI_PORT};
         proxy_http_version 1.1;
@@ -440,6 +557,17 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
 fi
 }
 
+ensure_node() {   # Node 20 หมดอายุสนับสนุนแล้ว (30 เม.ย. 2026) → ใช้ NODE_MAJOR (ค่าเริ่มต้น 22) ถ้าเครื่องมีรุ่นต่ำกว่า
+  local cur=0
+  if command -v node >/dev/null; then cur="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"; fi
+  if [ "$cur" -lt "$NODE_MAJOR" ]; then
+    say "ติดตั้ง Node.js $NODE_MAJOR (เครื่องมี: $([ "$cur" = 0 ] && echo ไม่มี || echo "v$cur"))"
+    curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash -
+    apt-get install -y -qq nodejs >/dev/null
+  fi
+  node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>20||(a===20&&b>=6)?0:1)' \
+    || die "Node.js ต้องเป็น 20.6 ขึ้นไป (ตอนนี้ $(node -v 2>/dev/null || echo ไม่มี))"
+}
 install_shop() {
   PANEL_THERE=0; [ -f /etc/xxtlonline/dashboard.json ] && PANEL_THERE=1
   XXT_KEY=""
@@ -453,13 +581,17 @@ fi
 
   fi
   if [ "$XUI_OK" = 0 ] && [ -x /usr/local/x-ui/x-ui ]; then XUI_OK=1; fi
+  [ -n "$XUI_PASS_ENV" ] || XUI_PASS_ENV="$XUI_OLD_PW"   # ติดตั้งร้านค้าทีหลัง 3x-ui: ใช้รหัส 3x-ui เดิมจากไฟล์ info
 # ---------- 7) wselx (ร้านค้า) ----------
+ensure_node
 say "ติดตั้ง wselx"
 command -v git >/dev/null || { apt-get update -qq; apt-get install -y -qq git >/dev/null; }
 mkdir -p "$WSELX_SRC"
 [ -d "$WSELX_SRC/.git" ] || git -C "$WSELX_SRC" init -q -b main
 find "$WSELX_SRC" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 cp -a "$WSELX_DIR"/. "$WSELX_SRC"/
+# menu.sh ใน zip ตั้งรุ่น 3x-ui เริ่มต้นไว้เก่า (v2.9.4) — ปรับให้ตรงกับรุ่นที่ล็อกไว้ ไม่งั้นเมนูข้อ 18 จะชวนติดตั้งทับถอยรุ่น
+[ ! -f "$WSELX_SRC/menu.sh" ] || sed -i "s/XUI_VERSION:-v[0-9][0-9.]*}/XUI_VERSION:-${XUI_VERSION}}/" "$WSELX_SRC/menu.sh"
 # กันบั๊ก BIGINT → string (ปุ่มสั่งซื้อกดไม่ได้) ถ้า zip รุ่นเก่ายังไม่มีแพตช์
 if ! grep -q "setTypeParser" "$WSELX_SRC/server.js"; then
   sed -i "0,/^const { Pool } = require('pg');/s//const { Pool, types: pgTypes } = require('pg');\npgTypes.setTypeParser(20, v => parseInt(v, 10));/" "$WSELX_SRC/server.js"
@@ -499,9 +631,10 @@ write_info() {
       echo "แดชบอร์ด VPN  : $([ "$DASH_PORT_OK" = 1 ] && echo "https://$DOMAIN:$DASH_HTTPS_PORT  หรือ ")https://$DOMAIN/panel/"
       [ "$XUI_OK" = 1 ] && echo "3x-ui         : https://$DOMAIN/$XUI_BASE/   (สร้าง inbound แล้วใช้พอร์ตอื่นที่ไม่ใช่ 22/80/443 และเปิดด้วย ufw allow <พอร์ต>/tcp)"
     fi
-    echo "แอดมิน (ใช้ร่วมกันทุกระบบ)"
+    echo "แอดมิน (ร้านค้า + แดชบอร์ด)"
     echo "  ชื่อผู้ใช้   : $ADMIN_USERNAME"
     echo "  รหัสผ่าน    : $PW_NOTE"
+    [ "$XUI_OK" != 1 ] || { echo "3x-ui (บัญชีแยก — ใช้ร่วมกับร้านค้า/แดชบอร์ดไม่ได้)"; echo "  3x-ui Username: $ADMIN_USERNAME"; echo "  3x-ui Password: $XUI_PW_NOTE"; }
     if [ "$HAVE_PANEL" = 1 ]; then
       echo "แอป VPN (NPV / NetMod / HTTP Custom: SSH + HTTP/WebSocket)"
       echo "  Address     : $DOMAIN"
@@ -531,6 +664,7 @@ show_box() {
   fi
   echo "  ║  👤 Username : $ADMIN_USERNAME"
   echo "  ║  🔑 Password : $PW_NOTE"
+  [ "$XUI_OK" != 1 ] || echo "  ║  🧩 3x-ui (รหัสแยก) : $ADMIN_USERNAME / $XUI_PW_NOTE"
   echo "  ║  🔌 SSH เครื่อง : ssh root@$IP  (พอร์ต 22 ปกติ)"
   echo "  ╚══════════════════════════════════════════════════════════"
   printf '\033[0m'
